@@ -5,11 +5,13 @@ import random
 
 from PySide6.QtCore import QEvent, QSize, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QFont
-from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QListWidget, QListWidgetItem,
+from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QHBoxLayout, QLineEdit, QListWidget,
+                               QListWidgetItem,
                                QMenu, QToolButton, QVBoxLayout, QWidget)
 
 from .icons import icon
-from .util import display_name, is_media, is_url, media_in_folder, natural_key, normalize_target
+from .util import (display_name, is_media, is_playlist, is_url, media_in_folder, natural_key,
+                   normalize_target, read_playlist, write_m3u)
 
 ROLE_PATH = Qt.UserRole
 
@@ -113,15 +115,42 @@ class PlaylistPanel(QWidget):
         bar.addStretch(1)
         bar.addWidget(self.btn_sort)
         bar.addWidget(self.btn_clear)
+        self.filter = QLineEdit()
+        self.filter.setPlaceholderText("Filter...")
+        self.filter.setClearButtonEnabled(True)
+        self.filter.textChanged.connect(self._apply_filter)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addLayout(bar)
+        lay.addWidget(self.filter)
         lay.addWidget(self.list)
         self.sync_mode_buttons()
 
     # hook set by the main window for the "add" button
     def add_requested(self):
         pass
+
+    def _apply_filter(self, text):
+        t = text.casefold().strip()
+        for i in range(self.count()):
+            it = self.list.item(i)
+            it.setHidden(bool(t) and t not in it.data(ROLE_PATH).casefold())
+
+    def save_playlist(self):
+        if not self.count():
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "Save playlist", os.path.expanduser("~/playlist.m3u8"),
+                                              "M3U playlist (*.m3u8 *.m3u)")
+        if path:
+            write_m3u(path, self.paths())
+
+    def load_playlist(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Open playlist", os.path.expanduser("~"),
+                                              "Playlists (*.m3u8 *.m3u *.pls);;All files (*)")
+        if path:
+            self.set_paths(expand_targets([path]))
+            if self.count():
+                self.play_requested.emit(0)
 
     # -- model --------------------------------------------------------------------------
     def count(self):
@@ -251,6 +280,9 @@ class PlaylistPanel(QWidget):
                             lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.dirname(path))))
             m.addSeparator()
         m.addAction("Add Files...", self.add_requested)
+        m.addAction("Open Playlist...", self.load_playlist)
+        save = m.addAction("Save Playlist...", self.save_playlist)
+        save.setEnabled(self.count() > 0)
         m.addAction("Sort by Name", self.sort_by_name)
         m.addAction("Clear", self.clear)
         m.exec(self.list.viewport().mapToGlobal(pos))
@@ -266,6 +298,8 @@ def expand_targets(paths):
             out.append(p)
         elif os.path.isdir(p):
             out.extend(media_in_folder(p, recursive=True))
+        elif os.path.isfile(p) and is_playlist(p):
+            out.extend(e if is_url(e) else normalize_target(e) for e in read_playlist(p))
         elif os.path.isfile(p):
             out.append(p)
     return out

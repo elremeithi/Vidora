@@ -70,7 +70,9 @@ pip install -r requirements.txt
 - Open files, folders (recursive), URLs/streams (`Ctrl+U`), drag & drop onto the window or the playlist
   (hold Shift/Ctrl while dropping to append instead of replacing).
 - Opening one file adds the rest of its folder to the playlist, naturally sorted, so `PgDn` goes to the next episode.
-- Playlist dock (`F6`): drag to reorder, Delete to remove, sort, shuffle, repeat off/one/all.
+- Playlist dock (`F6`): drag to reorder, Delete to remove, sort, filter box, shuffle, repeat off/one/all.
+- Open and save M3U/M3U8 playlists (PLS opens too); the last playlist comes back when you start Vidora
+  without a file.
 - Resumes each file where you left off and remembers volume/mute. Recent files menu.
 - Single window: opening a file from the file manager reuses the running window (`--new-window` to opt out).
 
@@ -80,6 +82,11 @@ pip install -r requirements.txt
 - Seek bar: click anywhere to jump, drag to scrub, **thumbnail preview on hover**, chapter ticks, A-B markers.
   Click the time display to toggle remaining time.
 - Frame step forward/back, speed control with pitch correction, A-B repeat, chapters, go to time.
+- **Bookmarks** per file (`Ctrl+B`), shown as markers on the seek bar; jump with `Shift+PgUp/PgDn`,
+  rename or remove them from the menu.
+- Skip a set number of seconds at the start (intro) and end (credits) of every file.
+- When playback ends: do nothing, exit, sleep or shut down (with a 30-second cancel countdown).
+- Wheel over the seek bar seeks; drag the video to move the window; hide the control bar (`Ctrl+Shift+C`).
 - Always on top: never / always / only while playing. Window size 50/100/150/200%,
   auto-fit to the video, cursor and controls auto-hide in fullscreen.
 
@@ -87,11 +94,16 @@ pip install -r requirements.txt
 - Auto-loads matching subtitle files, preferred languages, primary + secondary subtitle tracks,
   load external files, delay, size, position, font/color/outline, encoding (e.g. `cp1256`), option to restyle ASS.
 - Audio track switching, external audio tracks, audio delay, loudness normalization, volume up to 200%+.
+- **10-band equalizer** with presets and preamp, downmix to stereo, choice of audio output device.
 
 **Video**
 - Aspect ratio override, crop presets and crop-to-fill, zoom, rotate, flip, deinterlace,
   brightness/contrast/saturation/hue, hardware decoding toggle.
-- Screenshots (with or without subtitles) to `~/Pictures/Vidora`, copy frame to clipboard.
+- **Control panel** (`Alt+G`): picture sliders, equalizer and subtitle/audio sync in one window.
+- Filters: sharpen, denoise, smooth motion (frame interpolation), **auto-crop of black bars** (`Alt+C`),
+  picture pan, and your own mpv GLSL shaders (upscalers etc.).
+- Screenshots (with or without subtitles) to `~/Pictures/Vidora`, copy frame to clipboard, and a
+  **thumbnail image** (contact sheet) of the whole video (`Alt+N`).
 - Media information dialog (codecs, bitrates, HDR/colour info, hwdec in use, tracks, chapters).
 
 ## Default keys
@@ -118,6 +130,11 @@ pip install -r requirements.txt
 | Ctrl+O, F3 / F2 / Ctrl+U | Open file / folder / URL | Alt+O | Load subtitle |
 | F5 | Preferences | Ctrl+F1 | Media info |
 | Tab | Status on screen | F6, Ctrl+L | Playlist |
+| Ctrl+B | Add bookmark | Shift+PgUp / PgDn | Previous / next bookmark |
+| Alt+G | Control panel | Alt+E | Equalizer on/off |
+| Alt+C | Auto-crop black bars | Alt+N | Thumbnail image |
+| Ctrl+Num 4/6/8/2 | Move picture | Ctrl+Shift+C | Show/hide control bar |
+| Ctrl+Shift+S | Save playlist | Ctrl+Shift+B | Bookmark list |
 
 Change any of them in **Preferences → Keyboard** (double-click an action; up to three keys each,
 conflicts are detected).
@@ -152,6 +169,9 @@ vidora/mpvwidget.py    OpenGL render-API widget and native-window fallback
 vidora/thumbnailer.py  seek-bar previews from a second, silent libmpv instance
 vidora/widgets.py      control bar, seek bar, preview popup
 vidora/playlist.py     playlist dock
+vidora/panel.py        control panel: picture sliders, equalizer, sync
+vidora/contactsheet.py thumbnail image (contact sheet) of a video
+vidora/power.py        'when playback ends' sleep / shut down countdown
 vidora/prefs.py        preferences dialog and key remapping
 vidora/actions.py      every command with its default keys
 vidora/config.py       settings + resume store
@@ -159,9 +179,9 @@ vidora/config.py       settings + resume store
 
 ## Not done yet
 
-- Audio equalizer, video filter presets (sharpen/denoise), saved playlists (M3U/PLS export),
-  subtitle search/download, DVD/Blu-ray menus, TV/capture devices, skins, MPRIS media keys on the
-  desktop panel, Flatpak/AppImage packaging.
+- Online subtitle search/download (needs an OpenSubtitles account and API key), MPRIS (media keys and
+  the media widget on Linux desktops while Vidora isn't focused), DVD/Blu-ray menus, TV/capture devices,
+  3D/360° video, skins, Flatpak/AppImage packaging.
 
 ## Building the packages
 

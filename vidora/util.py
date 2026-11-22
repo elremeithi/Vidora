@@ -17,6 +17,39 @@ AUDIO_EXTS = {
 }
 SUB_EXTS = {".srt", ".ass", ".ssa", ".sub", ".idx", ".vtt", ".sup", ".smi", ".sami", ".lrc", ".mks"}
 MEDIA_EXTS = VIDEO_EXTS | AUDIO_EXTS
+PLAYLIST_EXTS = {".m3u", ".m3u8", ".pls"}
+
+
+def is_playlist(path: str) -> bool:
+    return os.path.splitext(path)[1].lower() in PLAYLIST_EXTS
+
+
+def read_playlist(path: str) -> list[str]:
+    """Entries of an M3U/M3U8/PLS file; relative paths resolve against the playlist's folder."""
+    base = os.path.dirname(os.path.abspath(path))
+    try:
+        with open(path, encoding="utf-8-sig", errors="replace") as f:
+            lines = [ln.strip() for ln in f]
+    except OSError:
+        return []
+    if path.lower().endswith(".pls"):
+        lines = [ln.split("=", 1)[1].strip() for ln in lines
+                 if re.match(r"(?i)^file\d+=", ln)]
+    out = []
+    for ln in lines:
+        if not ln or ln.startswith("#"):
+            continue
+        if not _URL_RE.match(ln) and not os.path.isabs(ln):
+            ln = os.path.normpath(os.path.join(base, ln))
+        out.append(ln)
+    return out
+
+
+def write_m3u(path: str, entries: list[str]):
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write("#EXTM3U\n")
+        for e in entries:
+            f.write(f"#EXTINF:-1,{display_name(e)}\n{e}\n")
 
 _URL_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
 

@@ -17,8 +17,9 @@ from .icons import app_icon
 from .mpvwidget import MpvGLWidget, NativeVideoWidget
 from .playlist import PlaylistPanel, expand_targets
 from .thumbnailer import Thumbnailer
-from .util import (AUDIO_EXTS, SUB_EXTS, VIDEO_EXTS, display_name, fmt_time, is_subtitle,
-                   is_url, media_in_folder, normalize_target)
+from .config import BookmarkStore
+from .util import (AUDIO_EXTS, PLAYLIST_EXTS, SUB_EXTS, VIDEO_EXTS, display_name, fmt_time,
+                   is_playlist, is_subtitle, is_url, media_in_folder, normalize_target)
 from .widgets import ControlBar, ThumbPopup
 
 ASPECTS = [("Default", "-1"), ("16:9", "16:9"), ("4:3", "4:3"), ("2.35:1", "2.35:1"),
@@ -84,6 +85,14 @@ class MainWindow(QMainWindow):
         self._last_move = time.monotonic()
         self._cursor_hidden = False
         self._hover = None  # (anchor, text)
+        self.bookmarks = BookmarkStore()
+        self.marks: list[dict] = []
+        self._end_action = "nothing"  # nothing | quit | sleep | shutdown (this session only)
+        self._outro_done = False
+        self._press_global = None  # left-button press position, for dragging the window
+        self._panel = None
+        self._sheet = None
+        self._autocrop_on = False
 
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(app_icon())
@@ -152,6 +161,7 @@ class MainWindow(QMainWindow):
         c.seek.hovered.connect(self._on_seek_hover)
         c.seek.hover_left.connect(self._on_seek_leave)
         c.time_label.clicked.connect(self._toggle_remaining)
+        c.seek.wheel_seek.connect(lambda d: self.seek_rel(d * self.s["seek_small"]))
         vol = float(settings["volume"]) if settings["remember_volume"] else 100.0
         self._set_volume_ui(vol)
         c.set_muted(bool(settings["muted"]) if settings["remember_volume"] else False)
@@ -178,6 +188,8 @@ class MainWindow(QMainWindow):
         self._click_timer.setInterval(QApplication.styleHints().mouseDoubleClickInterval())
         self._save_timer = QTimer(self, interval=60000, timeout=self._periodic_save)
         self._save_timer.start()
+        if not self.s["show_controls"]:
+            self.set_controls_shown(False)
 
     # ===================================================================================
     # actions
@@ -271,6 +283,28 @@ class MainWindow(QMainWindow):
             "size_200": lambda: self.fit_window(2.0),
             "playlist_toggle": self.toggle_playlist,
             "osd_info": self.osd_info,
+            "open_playlist": self.playlist.load_playlist,
+            "save_playlist": self.playlist.save_playlist,
+            "bookmark_add": self.bookmark_add,
+            "bookmark_prev": lambda: self.bookmark_step(-1),
+            "bookmark_next": lambda: self.bookmark_step(1),
+            "bookmark_list": self.bookmark_popup,
+            "eq_toggle": lambda: self.set_equalizer(not self.s["eq_enabled"], self.s["eq_gains"],
+                                                    self.s["eq_preamp"], osd=True),
+            "downmix": lambda: self.set_downmix(not self.s["downmix_stereo"]),
+            "pan_left": lambda: self.pan(-0.05, 0),
+            "pan_right": lambda: self.pan(0.05, 0),
+            "pan_up": lambda: self.pan(0, -0.05),
+            "pan_down": lambda: self.pan(0, 0.05),
+            "autocrop": self.autocrop,
+            "sharpen": lambda: self.set_sharpen(not self._vf_has("sharpen")),
+            "denoise": lambda: self.set_denoise(not self._vf_has("denoise")),
+            "smooth_motion": lambda: self.set_smooth_motion(not self.s["smooth_motion"]),
+            "load_shader": self.load_shader,
+            "clear_shaders": self.clear_shaders,
+            "contact_sheet": self.contact_sheet,
+            "control_panel": self.show_control_panel,
+            "toggle_controls": lambda: self.set_controls_shown(not self.s["show_controls"]),
         }
 
     def apply_shortcuts(self):
@@ -304,7 +338,7 @@ class MainWindow(QMainWindow):
                 self.play_index(idx)
             return
         single = len(media) == 1 and len(expanded) == 1 and not is_url(expanded[0]) \
-            and not os.path.isdir(normalize_target(media[0]))
+            and not os.path.isdir(normalize_target(media[0])) and not is_playlist(media[0])
         if single and self.s["auto_add_folder"]:
             target = expanded[0]
             siblings = media_in_folder(os.path.dirname(target))
@@ -342,7 +376,15 @@ class MainWindow(QMainWindow):
         self._remember_position()  # no-op unless something is actually playing
         self.current = path
         start = self.resume.get(path) if self.s["resume_playback"] else None
-        self.engine.set("start", f"{start:.2f}" if start else "none")
+        intro = float(self.s["skip_intro"] or 0)
+        begin = start or (intro if intro > 0 else None)
+        self.engine.set("start", f"{begin:.2f}" if begin else "none")
+        self._outro_done = False
+        self.marks = self.bookmarks.get(path)
+        self.controls.seek.set_bookmarks([m["pos"] for m in self.marks])
+        if self._autocrop_on:
+            self._autocrop_on = False
+            self.set_crop(None, "none")
         self.engine.set("ab-loop-a", "no")
         self.engine.set("ab-loop-b", "no")
         self.engine.command("loadfile", path, "replace")
@@ -359,8 +401,9 @@ class MainWindow(QMainWindow):
         vid = " ".join("*" + x for x in sorted(VIDEO_EXTS))
         aud = " ".join("*" + x for x in sorted(AUDIO_EXTS))
         sub = " ".join("*" + x for x in sorted(SUB_EXTS))
-        return (f"Media files ({vid} {aud});;Video ({vid});;Audio ({aud});;"
-                f"Subtitles ({sub});;All files (*)")
+        pls = " ".join("*" + x for x in sorted(PLAYLIST_EXTS))
+        return (f"Media files ({vid} {aud} {pls});;Video ({vid});;Audio ({aud});;"
+                f"Playlists ({pls});;Subtitles ({sub});;All files (*)")
 
     def _start_dir(self):
         if self.current and not is_url(self.current):
@@ -767,7 +810,7 @@ class MainWindow(QMainWindow):
             fs = self.isFullScreen()
             self.controls.set_fullscreen(fs)
             self.area.set_overlay(fs and not self.video.is_native)
-            self.controls.setVisible(not fs)
+            self.controls.setVisible(not fs and bool(self.s["show_controls"]))
             self.area.relayout()
         super().changeEvent(e)
 
@@ -844,6 +887,254 @@ class MainWindow(QMainWindow):
     # ===================================================================================
     # dialogs
     # ===================================================================================
+    # ===================================================================================
+    # bookmarks
+    # ===================================================================================
+    def _set_marks(self, marks):
+        self.marks = marks
+        self.controls.seek.set_bookmarks([m["pos"] for m in marks])
+
+    def bookmark_add(self):
+        pos = self.engine.get("time-pos")
+        if not self.current or pos is None:
+            return
+        title = f"Bookmark at {fmt_time(pos, True)}"
+        self._set_marks(self.bookmarks.add(self.current, pos, title))
+        self.engine.osd(f"Bookmark added: {fmt_time(pos)}")
+
+    def bookmark_step(self, d):
+        pos = self.engine.get("time-pos")
+        if not self.marks or pos is None:
+            self.engine.osd("No bookmarks")
+            return
+        if d > 0:
+            nxt = next((m for m in self.marks if m["pos"] > pos + 0.5), None)
+        else:
+            nxt = next((m for m in reversed(self.marks) if m["pos"] < pos - 1.5), None)
+        if nxt is None:
+            self.engine.osd("No more bookmarks")
+            return
+        self._seek_to(nxt["pos"], True)
+        self.engine.osd(f"Bookmark: {fmt_time(nxt['pos'])}")
+
+    def _bookmark_menu(self):
+        bm = QMenu("Bookmarks", self)
+        bm.addAction(self.acts["bookmark_add"])
+        bm.addAction(self.acts["bookmark_prev"])
+        bm.addAction(self.acts["bookmark_next"])
+        if self.marks:
+            bm.addSeparator()
+            for mk in self.marks:
+                bm.addAction(f"{fmt_time(mk['pos'], True)}   {mk.get('title', '')}",
+                             lambda p=mk["pos"]: self._seek_to(p, True))
+            bm.addSeparator()
+            rm = bm.addMenu("Remove")
+            for mk in self.marks:
+                rm.addAction(fmt_time(mk["pos"], True),
+                             lambda p=mk["pos"]: self._set_marks(self.bookmarks.remove(self.current, p)))
+            bm.addAction("Rename...", self.bookmark_rename)
+            bm.addAction("Remove All", self.bookmark_clear)
+        return bm
+
+    def bookmark_popup(self):
+        if self.current:
+            self._bookmark_menu().exec(QCursor.pos())
+
+    def bookmark_rename(self):
+        if not self.marks:
+            return
+        items = [f"{fmt_time(m['pos'], True)}   {m.get('title', '')}" for m in self.marks]
+        choice, ok = QInputDialog.getItem(self, "Rename bookmark", "Bookmark:", items, 0, False)
+        if not ok:
+            return
+        mk = self.marks[items.index(choice)]
+        title, ok = QInputDialog.getText(self, "Rename bookmark", "Name:", text=mk.get("title", ""))
+        if ok:
+            self._set_marks(self.bookmarks.add(self.current, mk["pos"], title.strip() or mk.get("title", "")))
+
+    def bookmark_clear(self):
+        if self.current and QMessageBox.question(
+                self, "Bookmarks", f"Remove all {len(self.marks)} bookmarks for this file?") == QMessageBox.Yes:
+            self.bookmarks.clear(self.current)
+            self._set_marks([])
+
+    # ===================================================================================
+    # audio extras
+    # ===================================================================================
+    def set_equalizer(self, on, gains, preamp=0.0, osd=False):
+        self.s["eq_enabled"] = bool(on)
+        self.s["eq_gains"] = [round(float(g), 1) for g in gains]
+        self.s["eq_preamp"] = round(float(preamp), 1)
+        self.engine.set_equalizer(bool(on), self.s["eq_gains"], self.s["eq_preamp"])
+        if osd:
+            self.engine.osd("Equalizer: " + ("on" if on else "off"))
+
+    def set_downmix(self, on):
+        self.s["downmix_stereo"] = bool(on)
+        self.engine.set("audio-channels", "stereo" if on else "auto-safe")
+        self.engine.osd("Downmix to stereo: " + ("on" if on else "off"))
+
+    def set_audio_device(self, name):
+        if not name:
+            return
+        self.s["audio_device"] = name
+        self.engine.set("audio-device", name)
+        desc = dict(self.engine.audio_devices()).get(name, name)
+        self.engine.osd(f"Audio output: {desc}")
+
+    # ===================================================================================
+    # video extras
+    # ===================================================================================
+    def _set_vf_label(self, label, spec, what):
+        self.engine.command("vf", "remove", f"@{label}")
+        if spec:
+            self._ensure_sw_frames()
+            self.engine.command("vf", "add", f"@{label}:{spec}")
+        self.engine.osd(f"{what}: " + ("on" if spec else "off"))
+
+    def set_sharpen(self, on):
+        self._set_vf_label("sharpen", "lavfi=[unsharp=5:5:0.8:5:5:0.0]" if on else None, "Sharpen")
+
+    def set_denoise(self, on):
+        self._set_vf_label("denoise", "lavfi=[hqdn3d=3:2:4:3]" if on else None, "Denoise")
+
+    def set_smooth_motion(self, on):
+        self.s["smooth_motion"] = bool(on)
+        self.engine.set_smooth_motion(bool(on))
+        self.engine.osd("Smooth motion: " + ("on" if on else "off"))
+
+    def pan(self, dx, dy):
+        x = round(float(self.engine.get("video-pan-x", 0.0)) + dx, 3)
+        y = round(float(self.engine.get("video-pan-y", 0.0)) + dy, 3)
+        self.engine.set("video-pan-x", x)
+        self.engine.set("video-pan-y", y)
+        self.engine.osd(f"Pan: {x:+.2f}, {y:+.2f}")
+
+    def _apply_crop_rect(self, cw, ch, x, y):
+        self.engine.command("vf", "remove", "@crop")
+        if not self.engine.set("video-crop", f"{cw}x{ch}+{x}+{y}"):
+            self._ensure_sw_frames()
+            self.engine.command("vf", "add", f"@crop:crop={cw}:{ch}:{x}:{y}")
+
+    def autocrop(self):
+        """Detect black bars for ~1.5 s (ffmpeg cropdetect), then crop them away."""
+        if not self.current:
+            return
+        if self._autocrop_on:
+            self._autocrop_on = False
+            self.set_crop(None, "none")
+            return
+        self._ensure_sw_frames()
+        self.engine.command("vf", "remove", "@autocrop")
+        if not self.engine.command("vf", "add", "@autocrop:lavfi=[cropdetect=limit=24:round=2:reset=0]"):
+            self.engine.osd("Auto-crop is not available")
+            return
+        self.engine.osd("Detecting black bars...")
+        QTimer.singleShot(1500, self._finish_autocrop)
+
+    def _finish_autocrop(self):
+        meta = self.engine.get("vf-metadata/autocrop") or {}
+        self.engine.command("vf", "remove", "@autocrop")
+        vp = self.engine.get("video-params") or {}
+        try:
+            cw, ch = int(meta["lavfi.cropdetect.w"]), int(meta["lavfi.cropdetect.h"])
+            x, y = int(meta["lavfi.cropdetect.x"]), int(meta["lavfi.cropdetect.y"])
+        except (KeyError, TypeError, ValueError):
+            self.engine.osd("Auto-crop: no black bars found")
+            return
+        w, h = vp.get("w") or 0, vp.get("h") or 0
+        if cw <= 0 or ch <= 0 or (w and h and cw >= w - 4 and ch >= h - 4):
+            self.engine.osd("Auto-crop: no black bars found")
+            return
+        self._apply_crop_rect(cw, ch, x, y)
+        self._autocrop_on = True
+        self.engine.osd(f"Auto-crop: {cw}x{ch}")
+
+    def load_shader(self):
+        files, _ = QFileDialog.getOpenFileNames(self, "Load GLSL shader", os.path.expanduser("~"),
+                                                "mpv shaders (*.glsl *.hook);;All files (*)")
+        if not files:
+            return
+        shaders = list(self.s["shaders"] or []) + [f for f in files if f not in (self.s["shaders"] or [])]
+        self.s["shaders"] = shaders
+        self.engine.set("glsl-shaders", shaders)
+        self.engine.osd("Shader loaded: " + ", ".join(os.path.basename(f) for f in files))
+
+    def clear_shaders(self):
+        self.s["shaders"] = []
+        self.engine.set("glsl-shaders", [])
+        self.engine.osd("Shaders removed")
+
+    def contact_sheet(self):
+        from .contactsheet import ContactSheet, SheetOptions, run_with_progress
+        vp = self.engine.get("video-params") or {}
+        dur = self.engine.get("duration")
+        if not self.current or is_url(self.current) or not vp or not dur:
+            self.engine.osd("Thumbnail image needs a local video file")
+            return
+        opts = SheetOptions(self)
+        if opts.exec() != QDialog.Accepted:
+            return
+        e = self.engine
+        info = [f"Duration {fmt_time(dur, True)}   Size {_human(e.get('file-size'))}   "
+                f"{vp.get('w')}x{vp.get('h')} {e.get('video-codec', '')}",
+                f"Audio: {e.get('audio-codec-name', '') or 'none'}   Container: {e.get('file-format', '?')}"]
+        folder = os.path.expanduser(e.get("screenshot-directory") or os.path.dirname(self.current))
+        stem = os.path.splitext(os.path.basename(self.current))[0]
+        out = os.path.join(folder, f"{stem} - thumbnails.png")
+        n = 2
+        while os.path.exists(out):
+            out = os.path.join(folder, f"{stem} - thumbnails ({n}).png")
+            n += 1
+        self._sheet = ContactSheet(self.current, vp.get("dw") or vp.get("w"), vp.get("dh") or vp.get("h"),
+                                   info, opts.cols.value(), opts.rows.value(), opts.width_.value(), out, self)
+        self._sheet.finished.connect(self._sheet_done)
+        run_with_progress(self, self._sheet, dur)
+
+    def _sheet_done(self, path):
+        self._sheet = None
+        if path:
+            self.engine.osd("Thumbnail image saved: " + os.path.basename(path), 3000)
+
+    # ===================================================================================
+    # view extras
+    # ===================================================================================
+    def set_controls_shown(self, on):
+        self.s["show_controls"] = bool(on)
+        if not self.isFullScreen():
+            self.controls.setVisible(bool(on))
+            self.area.relayout()
+
+    def show_control_panel(self, tab=None):
+        from .panel import ControlPanel
+        if self._panel is None:
+            self._panel = ControlPanel(self)
+        if tab:
+            for i in range(self._panel.tabs.count()):
+                if self._panel.tabs.tabText(i) == tab:
+                    self._panel.tabs.setCurrentIndex(i)
+        self._panel.show()
+        self._panel.raise_()
+        self._panel.activateWindow()
+
+    # ===================================================================================
+    # when playback ends
+    # ===================================================================================
+    def set_end_action(self, mode):
+        self._end_action = mode
+        self.engine.osd({"nothing": "When playback ends: do nothing",
+                         "quit": f"When playback ends: exit {APP_NAME}",
+                         "sleep": "When playback ends: sleep",
+                         "shutdown": "When playback ends: shut down"}[mode], 2500)
+
+    def _run_end_action(self):
+        mode, self._end_action = self._end_action, "nothing"  # one-shot, like a sleep timer
+        if mode == "quit":
+            self.close()
+            return
+        from .power import countdown_then
+        countdown_then(self, mode)
+
     def preferences(self):
         from .prefs import PreferencesDialog
         old_output = self.s["video_surface"]
@@ -939,6 +1230,13 @@ class MainWindow(QMainWindow):
         a["hwdec_toggle"].setChecked(e.get("hwdec", "no") not in ("no", False))
         a["fill_window"].setChecked(e.get("panscan", 0.0) > 0)
         a["playlist_toggle"].setChecked(self.dock.isVisible())
+        a["eq_toggle"].setChecked(bool(self.s["eq_enabled"]))
+        a["downmix"].setChecked(bool(self.s["downmix_stereo"]))
+        a["sharpen"].setChecked(self._vf_has("sharpen"))
+        a["denoise"].setChecked(self._vf_has("denoise"))
+        a["smooth_motion"].setChecked(bool(self.s["smooth_motion"]))
+        a["autocrop"].setChecked(self._autocrop_on)
+        a["toggle_controls"].setChecked(bool(self.s["show_controls"]))
 
     def build_menu(self):
         self._sync_checks()
@@ -963,6 +1261,9 @@ class MainWindow(QMainWindow):
             rm.addAction("Clear List", lambda: self.s.__setitem__("recent", []))
         else:
             rm.addAction("(empty)").setEnabled(False)
+        om.addSeparator()
+        om.addAction(a["open_playlist"])
+        om.addAction(a["save_playlist"])
         om.addSeparator()
         om.addAction(a["close_file"])
 
@@ -992,6 +1293,7 @@ class MainWindow(QMainWindow):
         abm = pm.addMenu("A-B Repeat")
         for k in ("ab_set_a", "ab_set_b", "ab_clear"):
             abm.addAction(a[k])
+        pm.addMenu(self._bookmark_menu())
         chapters = e.get("chapter-list", []) if has else []
         cm = pm.addMenu("Chapters")
         cm.setEnabled(bool(chapters))
@@ -1012,6 +1314,12 @@ class MainWindow(QMainWindow):
             act.setCheckable(True)
             act.setChecked(self.s["repeat"] == mode)
         pm.addAction(a["shuffle"])
+        em = pm.addMenu("When Playback Ends")
+        for mode, label in (("nothing", "Do Nothing"), ("quit", f"Exit {APP_NAME}"),
+                            ("sleep", "Sleep Computer"), ("shutdown", "Shut Down Computer")):
+            act = em.addAction(label, lambda mode=mode: self.set_end_action(mode))
+            act.setCheckable(True)
+            act.setChecked(self._end_action == mode)
 
         # Audio
         am = m.addMenu("Audio")
@@ -1030,6 +1338,16 @@ class MainWindow(QMainWindow):
         am.addSeparator()
         am.addAction(a["normalize"])
         am.addAction(a["pitch_correction"])
+        am.addAction(a["downmix"])
+        am.addAction(a["eq_toggle"])
+        am.addAction("Equalizer...", lambda: self.show_control_panel("Audio"))
+        dm = am.addMenu("Output Device")
+        cur_dev = e.get("audio-device", "auto")
+        for name, desc in e.audio_devices():
+            act = dm.addAction(desc, lambda name=name: self.set_audio_device(name))
+            act.setCheckable(True)
+            act.setChecked(name == cur_dev)
+        am.addSeparator()
         am.addAction(a["open_audio"])
 
         # Subtitles
@@ -1080,8 +1398,9 @@ class MainWindow(QMainWindow):
             crop.addAction(label, lambda r=r, label=label: self.set_crop(r, label))
         crop.addSeparator()
         crop.addAction(a["fill_window"])
-        zm = vm.addMenu("Zoom")
-        for k in ("zoom_in", "zoom_out", "zoom_reset"):
+        crop.addAction(a["autocrop"])
+        zm = vm.addMenu("Zoom / Pan")
+        for k in ("zoom_in", "zoom_out", "pan_left", "pan_right", "pan_up", "pan_down", "zoom_reset"):
             zm.addAction(a[k])
         tm = vm.addMenu("Rotate / Flip")
         for k in ("rotate_cw", "rotate_ccw", "flip_h", "flip_v"):
@@ -1090,10 +1409,18 @@ class MainWindow(QMainWindow):
         for k in ("brightness_up", "brightness_down", "contrast_up", "contrast_down",
                   "saturation_up", "saturation_down", "hue_up", "hue_down", "picture_reset"):
             adj.addAction(a[k])
-        vm.addAction(a["deinterlace"])
+        fm = vm.addMenu("Filters")
+        for k in ("sharpen", "denoise", "deinterlace", "smooth_motion"):
+            fm.addAction(a[k])
+        shm = vm.addMenu("Shaders")
+        shm.addAction(a["load_shader"])
+        for sp in self.s["shaders"] or []:
+            shm.addAction(os.path.basename(sp)).setEnabled(False)
+        shm.addAction(a["clear_shaders"]).setEnabled(bool(self.s["shaders"]))
         vm.addAction(a["hwdec_toggle"])
+        vm.addAction("Picture / Audio / Sync Panel...", self.show_control_panel)
         vm.addSeparator()
-        for k in ("screenshot", "screenshot_clean", "copy_frame"):
+        for k in ("screenshot", "screenshot_clean", "copy_frame", "contact_sheet"):
             vm.addAction(a[k])
         vm.addAction("Open Screenshot Folder", self._open_shot_dir)
 
@@ -1109,6 +1436,8 @@ class MainWindow(QMainWindow):
         for k in ("size_50", "size_100", "size_150", "size_200"):
             ws.addAction(a[k])
         wm.addAction(a["playlist_toggle"])
+        wm.addAction(a["toggle_controls"])
+        wm.addAction(a["control_panel"])
         wm.addAction(a["osd_info"])
 
         m.addSeparator()
@@ -1119,7 +1448,8 @@ class MainWindow(QMainWindow):
         m.addAction(a["quit"])
 
         for k in ("stop", "close_file", "media_info", "open_subtitle", "open_audio", "screenshot",
-                  "screenshot_clean", "copy_frame", "goto_time"):
+                  "screenshot_clean", "copy_frame", "goto_time", "bookmark_add", "contact_sheet",
+                  "autocrop"):
             a[k].setEnabled(has)
         return m
 
@@ -1211,9 +1541,15 @@ class MainWindow(QMainWindow):
     def _on_eof(self):
         if not self.current or not self.engine.get("eof-reached"):
             return
+        self._finished_file()
+
+    def _finished_file(self):
         self.resume.remove(self.current)
         nxt = self.playlist.next_index(auto=True)
         if nxt is None:
+            self._outro_done = True
+            if self._end_action != "nothing":
+                QTimer.singleShot(0, self._run_end_action)
             return
         if nxt == self.playlist.current_index() and self.s["repeat"] == "one":
             self._seek_to(0, True)
@@ -1245,6 +1581,12 @@ class MainWindow(QMainWindow):
         if pos is None:
             return
         self.controls.seek.set_position(pos)
+        outro = float(self.s["skip_outro"] or 0)
+        if (outro > 0 and dur and dur > 2 * outro and pos >= dur - outro and not self._outro_done
+                and not self.engine.get("pause", False)):
+            self._outro_done = True
+            self.engine.osd("Skipping ending")
+            QTimer.singleShot(0, self._finished_file)
         hours = (dur or 0) >= 3600
         if self._show_remaining and dur:
             txt = f"{fmt_time(pos - dur, hours)} / {fmt_time(dur, hours)}"
@@ -1295,6 +1637,7 @@ class MainWindow(QMainWindow):
             if t == QEvent.MouseButtonPress:
                 b = ev.button()
                 if b == Qt.LeftButton:
+                    self._press_global = ev.globalPosition().toPoint()
                     if self.s["click_to_pause"]:
                         self._click_timer.start()
                     return True
@@ -1313,6 +1656,20 @@ class MainWindow(QMainWindow):
                 if b == Qt.ForwardButton:
                     self.seek_rel(self.s["seek_small"])
                     return True
+            elif t == QEvent.MouseMove and self._press_global is not None:
+                if not (ev.buttons() & Qt.LeftButton):
+                    self._press_global = None
+                elif (self.s["drag_window"] and not self.isFullScreen() and not self.isMaximized()
+                      and (ev.globalPosition().toPoint() - self._press_global).manhattanLength()
+                      >= QApplication.startDragDistance()):
+                    self._press_global = None
+                    self._click_timer.stop()  # it was a drag, not a click
+                    wh = self.windowHandle()
+                    if wh is not None:
+                        wh.startSystemMove()
+                    return True
+            elif t == QEvent.MouseButtonRelease and ev.button() == Qt.LeftButton:
+                self._press_global = None
             elif t == QEvent.MouseButtonDblClick and ev.button() == Qt.LeftButton:
                 self._click_timer.stop()
                 if not self.current and not self._pending_load:
@@ -1402,7 +1759,31 @@ class MainWindow(QMainWindow):
         self.raise_()
         self.activateWindow()
 
+    def restore_playlist(self):
+        """Bring back the playlist from the last session (without starting playback)."""
+        if not self.s["remember_playlist"]:
+            return
+        paths = [p for p in (self.s["last_playlist"] or []) if is_url(p) or os.path.exists(p)]
+        if not paths:
+            return
+        self.playlist.set_paths(paths)
+        last = self.s["last_playlist"] or []
+        idx = int(self.s["last_playlist_index"])
+        if 0 <= idx < len(last) and last[idx] in paths:
+            self.playlist.set_current(paths.index(last[idx]))
+
+    def _save_playlist_state(self):
+        if self.s["remember_playlist"]:
+            self.s["last_playlist"] = self.playlist.paths()[:5000]
+            self.s["last_playlist_index"] = self.playlist.current_index()
+        else:
+            self.s["last_playlist"] = []
+            self.s["last_playlist_index"] = -1
+
     def closeEvent(self, e):
+        self._save_playlist_state()
+        if self._panel is not None:
+            self._panel.close()
         self._remember_position()
         self._pos_timer.stop()
         self._ui_timer.stop()

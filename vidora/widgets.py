@@ -16,6 +16,7 @@ class SeekBar(QWidget):
     seek_requested = Signal(float, bool)  # seconds, exact
     hovered = Signal(float, QPoint)  # seconds, global position of the hover point (on the bar)
     hover_left = Signal()
+    wheel_seek = Signal(int)  # +1 / -1 per wheel notch over the bar
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -23,6 +24,7 @@ class SeekBar(QWidget):
         self.position = 0.0
         self.chapters: list[float] = []
         self.ab = (None, None)
+        self.bookmarks: list[float] = []
         self._dragging = False
         self._hover_x = None
         self.setMouseTracking(True)
@@ -49,6 +51,10 @@ class SeekBar(QWidget):
 
     def set_ab(self, a, b):
         self.ab = (a if isinstance(a, (int, float)) else None, b if isinstance(b, (int, float)) else None)
+        self.update()
+
+    def set_bookmarks(self, positions):
+        self.bookmarks = [float(p) for p in (positions or [])]
         self.update()
 
     def _groove(self):
@@ -93,6 +99,11 @@ class SeekBar(QWidget):
                 cx = self._time_to_x(c)
                 if g.left() + 2 < cx < g.right() - 2:
                     p.drawRect(QRectF(cx - 1, g.top(), 2, g.height()))
+            p.setBrush(QColor(255, 196, 0))
+            for bm in self.bookmarks:
+                bx = self._time_to_x(bm)
+                tri = [QPointF(bx - 4, g.top() - 5), QPointF(bx + 4, g.top() - 5), QPointF(bx, g.top())]
+                p.drawPolygon(tri)
             if hover:
                 p.setBrush(QColor(255, 255, 255, 120))
                 p.drawRect(QRectF(self._hover_x - 0.5, g.top() - 2, 1, g.height() + 4))
@@ -133,7 +144,12 @@ class SeekBar(QWidget):
         self.update()
 
     def wheelEvent(self, e):
-        e.ignore()  # let the window handle wheel (volume)
+        dy = e.angleDelta().y()
+        if dy and self.duration > 0:
+            self.wheel_seek.emit(1 if dy > 0 else -1)
+            e.accept()
+        else:
+            e.ignore()
 
 
 class ClickableLabel(QLabel):

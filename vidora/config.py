@@ -72,8 +72,17 @@ DEFAULTS = {
     "shuffle": False,
     "hwdec": "auto-safe",
     "thumbnails": True,
+    "skip_intro": 0,  # seconds skipped at the start of every file (0 = off)
+    "skip_outro": 0,  # seconds before the end at which to move on (0 = off)
+    "remember_playlist": True,
+    "last_playlist": [],
+    "last_playlist_index": -1,
+    "drag_window": True,  # drag the window by the video (windowed mode)
+    "show_controls": True,
     # video
     "deinterlace": False,
+    "smooth_motion": False,  # display-resample + interpolation
+    "shaders": [],  # GLSL shader files
     "screenshot_dir": "",
     "screenshot_format": "png",  # png | jpg | webp
     "screenshot_with_subs": True,
@@ -82,6 +91,11 @@ DEFAULTS = {
     "volume_max": 200,
     "pitch_correction": True,
     "normalize": False,
+    "audio_device": "auto",
+    "downmix_stereo": False,
+    "eq_enabled": False,
+    "eq_preamp": 0.0,
+    "eq_gains": [0.0] * 10,  # dB for the bands in EQ_BANDS
     # subtitles
     "sub_auto": "fuzzy",
     "sub_langs": "eng,en",
@@ -144,6 +158,50 @@ class Settings:
         rec = [r for r in self["recent"] if r != target]
         rec.insert(0, target)
         self["recent"] = rec[: int(self["max_recent"])]
+
+
+class BookmarkStore:
+    """Named positions per file (path/URL hashed), e.g. favorite scenes."""
+
+    def __init__(self, path: Path | None = None):
+        self.path = path or config_dir() / "bookmarks.json"
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                self.data = json.load(f)
+        except (OSError, ValueError):
+            self.data = {}
+
+    def get(self, target: str) -> list[dict]:
+        return list(self.data.get(ResumeStore._key(target), {}).get("marks", []))
+
+    def add(self, target: str, pos: float, title: str) -> list[dict]:
+        marks = [m for m in self.get(target) if abs(m["pos"] - pos) > 0.5]
+        marks.append({"pos": round(pos, 3), "title": title})
+        marks.sort(key=lambda m: m["pos"])
+        self._put(target, marks)
+        return marks
+
+    def remove(self, target: str, pos: float) -> list[dict]:
+        marks = [m for m in self.get(target) if abs(m["pos"] - pos) > 0.01]
+        self._put(target, marks)
+        return marks
+
+    def clear(self, target: str):
+        self._put(target, [])
+
+    def _put(self, target, marks):
+        key = ResumeStore._key(target)
+        if marks:
+            self.data[key] = {"marks": marks, "ts": int(time.time())}
+        else:
+            self.data.pop(key, None)
+        self.save()
+
+    def save(self):
+        tmp = self.path.with_suffix(".tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(self.data, f, ensure_ascii=False)
+        os.replace(tmp, self.path)
 
 
 class ResumeStore:

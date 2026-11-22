@@ -156,4 +156,6 @@ def main(argv=None):
     win.show()
     if targets:
         win.open_targets(targets)
+    else:
+        win.restore_playlist()
     return app.exec()

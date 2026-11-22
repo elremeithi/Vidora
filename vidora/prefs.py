@@ -169,6 +169,7 @@ class PreferencesDialog(QDialog):
         f.addRow(self._check("remember_volume", "Remember volume and mute between sessions"))
         f.addRow(self._check("auto_add_folder", "When opening one file, add the rest of its folder to the playlist"))
         f.addRow(self._check("single_instance", "Open files in the already running window"))
+        f.addRow(self._check("remember_playlist", "Restore the last playlist when starting without a file"))
         f.addRow(self._check("fit_window_to_video", "Resize the window to fit each video"))
         f.addRow("Max auto window size:", self._spin("max_window_percent", 20, 100, " % of screen", 5))
         f.addRow("Always on top:", self._choice("on_top", [("never", "Never"), ("always", "Always"),
@@ -177,6 +178,7 @@ class PreferencesDialog(QDialog):
         f.addRow(QLabel("<b>Mouse</b>"))
         f.addRow(self._check("click_to_pause", "Click on video to play / pause"))
         f.addRow(self._check("double_click_fullscreen", "Double-click for fullscreen"))
+        f.addRow(self._check("drag_window", "Drag the video to move the window"))
         f.addRow("Mouse wheel:", self._choice("wheel_action", [("volume", "Volume (Ctrl+wheel seeks)"),
                                                                ("seek", "Seek (Ctrl+wheel = volume)")]))
         f.addRow("Middle click:", self._choice("middle_click", [("mute", "Mute"), ("pause", "Play / pause"),
@@ -240,6 +242,8 @@ class PreferencesDialog(QDialog):
                                                     ("all", "Whole playlist")]))
         f.addRow(self._check("shuffle", "Shuffle playlist"))
         f.addRow(self._check("thumbnails", "Show thumbnail previews on the seek bar"))
+        f.addRow("Skip intro:", self._spin("skip_intro", 0, 600, " s (0 = off)"))
+        f.addRow("Skip ending:", self._spin("skip_outro", 0, 600, " s before the end (0 = off)"))
         return self._page(f)
 
     def _video(self):

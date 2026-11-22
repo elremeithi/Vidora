@@ -121,14 +121,58 @@ class Engine(QObject):
             if s["remember_volume"]:
                 props["volume"] = float(s["volume"])
                 props["mute"] = bool(s["muted"])
+        props["audio-device"] = s["audio_device"] or "auto"
+        props["audio-channels"] = "stereo" if s["downmix_stereo"] else "auto-safe"
         for k, v in props.items():
             self.set(k, v)
         self.set_normalize(bool(s["normalize"]))
+        self.set_equalizer(bool(s["eq_enabled"]), s["eq_gains"], float(s["eq_preamp"]))
+        self.set_smooth_motion(bool(s["smooth_motion"]))
+        self.set("glsl-shaders", [p for p in (s["shaders"] or []) if p])
 
     def set_normalize(self, on: bool):
         self.command("af", "remove", "@norm")
         if on:
             self.command("af", "add", "@norm:lavfi=[dynaudnorm=f=250:g=15]")
+
+    def set_equalizer(self, on: bool, gains, preamp=0.0):
+        """10-band graphic equalizer built from ffmpeg's `equalizer` filter (one per band)."""
+        self.command("af", "remove", "@eq")
+        gains = [float(g) for g in (list(gains or []) + [0.0] * 10)[:10]]
+        if not on or (not any(abs(g) > 0.05 for g in gains) and abs(preamp) < 0.05):
+            return
+        parts = [f"volume={preamp:.1f}dB"] if abs(preamp) >= 0.05 else []
+        parts += [f"equalizer=f={f}:t=o:w=1:g={g:.1f}" for f, g in zip(EQ_BANDS, gains) if abs(g) >= 0.05]
+        self.command("af", "add", f"@eq:lavfi=[{','.join(parts)}]")
+
+    def set_smooth_motion(self, on: bool):
+        self.set("video-sync", "display-resample" if on else "audio")
+        self.set("interpolation", on)
+        if on:
+            self.set("tscale", "oversample")
+
+    def audio_devices(self) -> list[tuple[str, str]]:
+        out = []
+        for d in self.get("audio-device-list", []) or []:
+            if isinstance(d, dict) and d.get("name"):
+                out.append((d["name"], d.get("description") or d["name"]))
+        return out
+
+
+EQ_BANDS = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
+EQ_LABELS = ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"]
+EQ_PRESETS = {
+    "Flat": [0] * 10,
+    "Bass Boost": [6, 5, 4, 2, 0, 0, 0, 0, 0, 0],
+    "Treble Boost": [0, 0, 0, 0, 0, 1, 2, 4, 5, 6],
+    "Vocal / Dialog": [-2, -2, -1, 1, 3, 4, 4, 2, 0, -1],
+    "Rock": [5, 4, 2, -1, -2, -1, 2, 3, 4, 4],
+    "Pop": [-1, 1, 3, 4, 3, 0, -1, -1, 1, 2],
+    "Classical": [4, 3, 2, 1, 0, 0, 0, 2, 3, 4],
+    "Jazz": [3, 2, 1, 2, -1, -1, 0, 1, 2, 3],
+    "Electronic": [5, 4, 1, 0, -2, 2, 1, 1, 4, 5],
+    "Loudness (night)": [4, 3, 0, 0, -1, 0, 0, 1, 3, 4],
+}
 
 
 def _default_shot_dir():
