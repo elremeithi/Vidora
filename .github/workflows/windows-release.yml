@@ -66,15 +66,24 @@ jobs:
           Expand-Archive -LiteralPath $archive -DestinationPath smoke
           $exe = Get-Item smoke/Vidora/Vidora.exe
           if ($exe.VersionInfo.ProductVersion -ne $env:TAG.Substring(1)) { throw 'Wrong executable version' }
+          py -3.12 -c "import ctypes,pathlib; dll=ctypes.CDLL(str(pathlib.Path('smoke/Vidora/libmpv-2.dll').resolve())); print('libmpv API', dll.mpv_client_api_version())"
+          if ($LASTEXITCODE) { throw 'libmpv DLL failed to load' }
           $player = Start-Process $exe.FullName -ArgumentList '--new-window' -PassThru
           try {
             for ($i = 0; $i -lt 60; $i++) {
               Start-Sleep -Milliseconds 500
               $player.Refresh()
               if ($player.HasExited) { throw 'Player exited at startup' }
-              if ($player.MainWindowTitle -eq 'Vidora' -and $player.Modules.ModuleName -contains 'libmpv-2.dll') { break }
+              $modules = (Get-Process -Id $player.Id -Module).ModuleName
+              if ($player.MainWindowTitle -eq 'Vidora' -and $modules -contains 'libmpv-2.dll') { break }
             }
-            if ($i -eq 60) { throw "Player failed to open: $($player.MainWindowTitle)" }
+            if ($i -eq 60) {
+              $modules | Where-Object { $_ -match 'mpv|Qt|python' }
+              Add-Type -AssemblyName UIAutomationClient
+              $window = [System.Windows.Automation.AutomationElement]::FromHandle($player.MainWindowHandle)
+              $window.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { Write-Host $_.Current.Name }
+              throw "Player failed to open: $($player.MainWindowTitle)"
+            }
             Write-Host 'Vidora opened with libmpv loaded'
           } finally {
             if (!$player.HasExited) { $player.Kill() }
