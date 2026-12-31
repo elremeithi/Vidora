@@ -37,13 +37,14 @@ def _server_name():
     return f"{APP_ID}-{user}"
 
 
-def _send_to_running(targets) -> bool:
+def _send_to_running(targets, enqueue=False) -> bool:
     from PySide6.QtNetwork import QLocalSocket
     sock = QLocalSocket()
     sock.connectToServer(_server_name())
     if not sock.waitForConnected(300):
         return False
-    sock.write(json.dumps(targets).encode("utf-8"))
+    message = {"enqueue": targets} if enqueue else targets
+    sock.write(json.dumps(message).encode("utf-8"))
     sock.flush()
     sock.waitForBytesWritten(1000)
     sock.disconnectFromServer()
@@ -72,7 +73,11 @@ def _start_server(window):
                 targets = json.loads(buf.decode("utf-8") or "[]")
             except ValueError:
                 targets = []
-            window.receive_args(targets)
+            enqueue = isinstance(targets, dict)
+            if enqueue:
+                targets = targets.get("enqueue")
+            if isinstance(targets, list) and all(isinstance(t, str) for t in targets):
+                window.receive_args(targets, enqueue=enqueue)
             sock.deleteLater()
 
         sock.readyRead.connect(read)
@@ -104,6 +109,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog=APP_ID, description=f"{APP_NAME} video player")
     parser.add_argument("targets", nargs="*", help="files, folders or URLs to play")
     parser.add_argument("--new-window", action="store_true", help="don't reuse a running window")
+    parser.add_argument("--enqueue", action="store_true", help="append to the playlist without interrupting playback")
     parser.add_argument("--debug", action="store_true", help="verbose mpv log on stderr")
     parser.add_argument("--version", action="version", version=f"{APP_NAME} {__version__}")
     args = parser.parse_args(argv)
@@ -129,7 +135,7 @@ def main(argv=None):
     app.setDesktopFileName(APP_ID)
     app.setOrganizationName(APP_ID)
 
-    if settings["single_instance"] and not args.new_window and _send_to_running(targets):
+    if settings["single_instance"] and not args.new_window and _send_to_running(targets, args.enqueue):
         return 0
 
     # libmpv refuses to start unless numbers are formatted the C way; Qt resets the locale.
@@ -151,11 +157,11 @@ def main(argv=None):
                              f"and try again.\n\nDetails: {e}")
         return 1
 
-    if settings["single_instance"]:
+    if settings["single_instance"] and not args.new_window:
         win._ipc_server = _start_server(win)
     win.show()
-    if targets:
-        win.open_targets(targets)
-    else:
+    if not targets or args.enqueue:
         win.restore_playlist()
+    if targets:
+        win.open_targets(targets, append=args.enqueue)
     return app.exec()

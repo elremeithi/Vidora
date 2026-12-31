@@ -281,6 +281,7 @@ class MainWindow(QMainWindow):
             "size_100": lambda: self.fit_window(1.0),
             "size_150": lambda: self.fit_window(1.5),
             "size_200": lambda: self.fit_window(2.0),
+            "playlist_find": self.find_in_playlist,
             "playlist_toggle": self.toggle_playlist,
             "osd_info": self.osd_info,
             "open_playlist": self.playlist.load_playlist,
@@ -327,16 +328,21 @@ class MainWindow(QMainWindow):
                     self.engine.command("sub-add", normalize_target(sp), "select")
                 self.engine.osd("Subtitle loaded: " + os.path.basename(subs[-1]))
             return
+        if append:
+            idx = self.playlist.add_paths(media)
+            if not self.current and idx >= 0:
+                self._queued_subs = [normalize_target(sp) for sp in subs]
+                self.play_index(idx)
+            elif idx >= 0:
+                self.engine.osd(f"Added to playlist: {self.playlist.count() - idx}")
+            else:
+                self.engine.osd("Nothing playable found")
+            return
         expanded = expand_targets(media)
         if not expanded:
             self.engine.osd("Nothing playable found")
             return
         self._queued_subs = [normalize_target(sp) for sp in subs]
-        if append:
-            idx = self.playlist.add_paths(expanded)
-            if not self.current and idx >= 0:
-                self.play_index(idx)
-            return
         single = len(media) == 1 and len(expanded) == 1 and not is_url(expanded[0]) \
             and not os.path.isdir(normalize_target(media[0])) and not is_playlist(media[0])
         if single and self.s["auto_add_folder"]:
@@ -835,6 +841,12 @@ class MainWindow(QMainWindow):
         if bool(wh.flags() & Qt.WindowStaysOnTopHint) != want:
             # Changing the QWindow flag avoids re-creating the native window (keeps mpv's surface).
             wh.setFlag(Qt.WindowStaysOnTopHint, want)
+
+    def find_in_playlist(self):
+        self.dock.show()
+        self.dock.raise_()
+        self.playlist.filter.setFocus()
+        self.playlist.filter.selectAll()
 
     def toggle_playlist(self):
         self.dock.setVisible(not self.dock.isVisible())
@@ -1436,6 +1448,7 @@ class MainWindow(QMainWindow):
         for k in ("size_50", "size_100", "size_150", "size_200"):
             ws.addAction(a[k])
         wm.addAction(a["playlist_toggle"])
+        wm.addAction(a["playlist_find"])
         wm.addAction(a["toggle_controls"])
         wm.addAction(a["control_panel"])
         wm.addAction(a["osd_info"])
@@ -1751,9 +1764,11 @@ class MainWindow(QMainWindow):
         except OSError:
             pass
 
-    def receive_args(self, args):
+    def receive_args(self, args, enqueue=False):
         if args:
-            self.open_targets(args)
+            self.open_targets(args, append=enqueue)
+        if enqueue:
+            return
         if self.isMinimized():
             self.showNormal()
         self.raise_()
@@ -1763,14 +1778,13 @@ class MainWindow(QMainWindow):
         """Bring back the playlist from the last session (without starting playback)."""
         if not self.s["remember_playlist"]:
             return
-        paths = [p for p in (self.s["last_playlist"] or []) if is_url(p) or os.path.exists(p)]
-        if not paths:
-            return
-        self.playlist.set_paths(paths)
         last = self.s["last_playlist"] or []
         idx = int(self.s["last_playlist_index"])
-        if 0 <= idx < len(last) and last[idx] in paths:
-            self.playlist.set_current(paths.index(last[idx]))
+        kept = [i for i, path in enumerate(last) if is_url(path) or os.path.exists(path)]
+        if kept:
+            self.playlist.set_paths([last[i] for i in kept])
+            if idx in kept:
+                self.playlist.set_current(kept.index(idx))
 
     def _save_playlist_state(self):
         if self.s["remember_playlist"]:

@@ -130,6 +130,7 @@ ACTIONS = [
     _a("size_100", "Window Size 100%", "View", "Alt+2"),
     _a("size_150", "Window Size 150%", "View", "Alt+3"),
     _a("size_200", "Window Size 200%", "View", "Alt+4"),
+    _a("playlist_find", "Find in Playlist...", "View", "Ctrl+F"),
     _a("playlist_toggle", "Playlist", "View", "F6", "Ctrl+L", checkable=True),
     _a("osd_info", "Show Status on Screen", "View", "Tab"),
     _a("control_panel", "Control Panel...", "View", "Alt+G"),

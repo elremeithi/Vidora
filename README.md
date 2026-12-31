@@ -13,7 +13,7 @@ with a dark theme.
 
 ### Linux Mint, Ubuntu, Debian (one click)
 
-Double-click **`vidora_0.1.0_amd64.deb`** in the file manager, then click **Install** and enter
+Double-click **`vidora_0.2.0_amd64.deb`** in the file manager, then click **Install** and enter
 your password. The package installer pulls in libmpv and Qt's system libraries; the Python parts
 ship inside the package, so no internet connection or terminal is needed. Vidora then shows up in
 the menu under *Sound & Video*, and it appears in *Open With* for video files. To make it the default
@@ -25,12 +25,12 @@ Software Manager or with `sudo apt remove vidora`.
 ### CachyOS, Arch, EndeavourOS, Manjaro
 
 ```bash
-sudo pacman -U vidora-0.1.0-1-any.pkg.tar.xz
+sudo pacman -U vidora-0.2.0-1-any.pkg.tar.xz
 ```
 
 pacman installs the dependencies from the official repos (`pyside6`, `mpv`, `python-mpv`) and
 adds Vidora to the application menu. Remove it with `sudo pacman -R vidora`. To build it yourself,
-put `PKGBUILD` next to `vidora-0.1.0-linux.tar.gz` and run `makepkg -si`. Install `yt-dlp` for web videos.
+put `PKGBUILD` next to `vidora-0.2.0-linux.tar.gz` and run `makepkg -si`. Install `yt-dlp` for web videos.
 On KDE Plasma (Wayland), set Vidora as the default player in *System Settings → Default
 Applications → File Associations*, or right-click a video → *Open With* → *Other Application*.
 
@@ -46,7 +46,7 @@ removes them again. Settings are kept in `%APPDATA%\vidora`. For YouTube and oth
 ### Any distro (script)
 
 ```bash
-tar xzf vidora-0.1.0-linux.tar.gz && cd vidora-0.1.0
+tar xzf vidora-0.2.0-linux.tar.gz && cd vidora-0.2.0
 ./install.sh                 # apt / dnf / pacman / zypper deps + venv + menu entry
 ./install.sh --set-default   # same, and make Vidora the default video player
 ./install.sh --uninstall
@@ -71,10 +71,19 @@ pip install -r requirements.txt
   (hold Shift/Ctrl while dropping to append instead of replacing).
 - Opening one file adds the rest of its folder to the playlist, naturally sorted, so `PgDn` goes to the next episode.
 - Playlist dock (`F6`): drag to reorder, Delete to remove, sort, filter box, shuffle, repeat off/one/all.
+- Press **Ctrl+F** to search the playlist by filename or path. Enter plays the first match and Esc
+  clears the filter. Filtering keeps the full queue intact.
+- With shuffle off, select one or more items and right-click → **Play Next** to move them after the
+  current file in playlist order. Shuffle plays each entry once per cycle. PgUp retraces playback
+  history, and playback stops after the cycle unless repeat is enabled.
 - Open and save M3U/M3U8 playlists (PLS opens too); the last playlist comes back when you start Vidora
   without a file.
 - Resumes each file where you left off and remembers volume/mute. Recent files menu.
 - Single window: opening a file from the file manager reuses the running window (`--new-window` to opt out).
+
+To queue more files from a Linux terminal without interrupting playback or raising the player window,
+use the default single-window mode and run `vidora --enqueue "Episode 2.mkv" "Episode 3.mkv"`.
+Folders, playlists and stream URLs also work. If nothing is loaded, the first added item starts playing.
 
 **Controls**
 - Mouse wheel = volume (Ctrl+wheel seeks; can be swapped), click = pause, double-click = fullscreen,

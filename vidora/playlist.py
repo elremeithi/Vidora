@@ -1,11 +1,12 @@
 """Playlist dock: drag to reorder, drop files in, double-click to play."""
 
+import itertools
 import os
 import random
 
-from PySide6.QtCore import QEvent, QSize, Qt, QUrl, Signal
+from PySide6.QtCore import QEvent, QModelIndex, QSignalBlocker, QSize, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QFont
-from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QHBoxLayout, QLineEdit, QListWidget,
+from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget,
                                QListWidgetItem,
                                QMenu, QToolButton, QVBoxLayout, QWidget)
 
@@ -14,6 +15,7 @@ from .util import (display_name, is_media, is_playlist, is_url, media_in_folder,
                    normalize_target, read_playlist, write_m3u)
 
 ROLE_PATH = Qt.UserRole
+ROLE_ID = Qt.UserRole + 1
 
 
 class _List(QListWidget):
@@ -77,6 +79,10 @@ class PlaylistPanel(QWidget):
         super().__init__(parent)
         self.settings = settings
         self._current_item: QListWidgetItem | None = None
+        self._ids = itertools.count()
+        self._history = []
+        self._seen = set()
+        self._shuffle = False
         self.list = _List()
         self.list.itemActivated.connect(lambda it: self.play_requested.emit(self.list.row(it)))
         self.list.files_dropped.connect(self.add_paths)
@@ -116,25 +122,56 @@ class PlaylistPanel(QWidget):
         bar.addWidget(self.btn_sort)
         bar.addWidget(self.btn_clear)
         self.filter = QLineEdit()
-        self.filter.setPlaceholderText("Filter...")
+        self.filter.setPlaceholderText("Find in playlist…")
         self.filter.setClearButtonEnabled(True)
         self.filter.textChanged.connect(self._apply_filter)
+        self.filter.returnPressed.connect(self._play_match)
+        self.filter.installEventFilter(self)
+        self.summary = QLabel()
+        self.summary.setMargin(5)
+        self.changed.connect(lambda: self._apply_filter(self.filter.text()))
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addLayout(bar)
         lay.addWidget(self.filter)
         lay.addWidget(self.list)
+        lay.addWidget(self.summary)
+        self._apply_filter("")
         self.sync_mode_buttons()
 
     # hook set by the main window for the "add" button
     def add_requested(self):
         pass
 
+    def eventFilter(self, obj, event):
+        if obj is self.filter and event.type() in (QEvent.ShortcutOverride, QEvent.KeyPress):
+            if event.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Escape):
+                if event.type() == QEvent.ShortcutOverride:
+                    event.accept()
+                    return True
+                if event.key() == Qt.Key_Escape:
+                    self.filter.clear()
+                    self.list.setFocus()
+                    return True
+        return super().eventFilter(obj, event)
+
+    def _play_match(self):
+        for i in range(self.count()):
+            if not self.list.item(i).isHidden():
+                self.play_requested.emit(i)
+                self.list.setFocus()
+                return
+
     def _apply_filter(self, text):
         t = text.casefold().strip()
+        matches = 0
         for i in range(self.count()):
             it = self.list.item(i)
-            it.setHidden(bool(t) and t not in it.data(ROLE_PATH).casefold())
+            hidden = bool(t) and t not in it.data(ROLE_PATH).casefold()
+            it.setHidden(hidden)
+            matches += not hidden
+        self.summary.setText(f"{matches} of {self.count()} shown" if t else
+                             f"{matches} item" + ("" if matches == 1 else "s"))
 
     def save_playlist(self):
         if not self.count():
@@ -172,12 +209,15 @@ class PlaylistPanel(QWidget):
     def _make_item(self, path):
         it = QListWidgetItem(display_name(path))
         it.setData(ROLE_PATH, path)
+        it.setData(ROLE_ID, next(self._ids))
         it.setToolTip(path)
         return it
 
     def set_paths(self, paths):
-        self.list.clear()
+        self._history.clear()
+        self._seen.clear()
         self._current_item = None
+        self.list.clear()
         for p in paths:
             self.list.addItem(self._make_item(p))
         self.changed.emit()
@@ -191,6 +231,11 @@ class PlaylistPanel(QWidget):
         return first if self.count() > first else -1
 
     def set_current(self, i):
+        if self._shuffle and 0 <= i < self.count():
+            if self._current_item is not None and i != self.current_index():
+                self._history.append(self._current_item)
+                self._history = self._history[-self.count():]
+            self._seen.add(self.list.item(i).data(ROLE_ID))
         f = QFont(self.list.font())
         if self._current_item is not None and self.list.row(self._current_item) >= 0:
             self._current_item.setFont(f)
@@ -203,23 +248,37 @@ class PlaylistPanel(QWidget):
             self.list.scrollToItem(self._current_item)
 
     def clear(self):
-        self.list.clear()
-        self._current_item = None
-        self.changed.emit()
+        self.set_paths([])
 
     def remove_selected(self):
         for it in self.list.selectedItems():
             if it is self._current_item:
                 self._current_item = None
+            self._history = [entry for entry in self._history if entry is not it]
+            self._seen.discard(it.data(ROLE_ID))
             self.list.takeItem(self.list.row(it))
         self.changed.emit()
 
+    def play_next(self):
+        """Move selected rows as a block immediately after the playing item."""
+        items = sorted(self.list.selectedItems(), key=self.list.row)
+        model = self.list.model()
+        root = QModelIndex()
+        # Each row move emits rowsMoved. Refresh the filter once for the whole selection.
+        with QSignalBlocker(self):
+            for item in reversed(items):
+                if item is not self._current_item:
+                    model.moveRow(root, self.list.row(item), root, self.current_index() + 1)
+        self.changed.emit()
+
     def sort_by_name(self):
-        cur = self._current_item.data(ROLE_PATH) if self._current_item else None
-        paths = sorted(self.paths(), key=lambda p: natural_key(display_name(p)))
-        self.set_paths(paths)
-        if cur in paths:
-            self.set_current(paths.index(cur))
+        items = [self.list.item(i) for i in range(self.count())]
+        items.sort(key=lambda it: natural_key(display_name(it.data(ROLE_PATH))))
+        while self.count():
+            self.list.takeItem(self.count() - 1)
+        for item in items:
+            self.list.addItem(item)
+        self.changed.emit()
 
     # -- navigation ---------------------------------------------------------------------
     def next_index(self, auto=False):
@@ -230,8 +289,13 @@ class PlaylistPanel(QWidget):
         rep = self.settings["repeat"]
         if auto and rep == "one" and cur >= 0:
             return cur
-        if self.settings["shuffle"] and n > 1:
-            choices = [i for i in range(n) if i != cur]
+        if self._shuffle:
+            choices = [i for i in range(n) if self.list.item(i).data(ROLE_ID) not in self._seen]
+            if not choices:
+                if auto and rep != "all":
+                    return None
+                self._seen.clear()
+                choices = [i for i in range(n) if i != cur] or [0]
             return random.choice(choices)
         nxt = cur + 1
         if nxt >= n:
@@ -243,6 +307,11 @@ class PlaylistPanel(QWidget):
         if n == 0:
             return None
         cur = self.current_index()
+        if self._shuffle and self._history:
+            previous = self._history.pop()
+            # Going back should not put the departed track on the back stack.
+            self.set_current(-1)
+            return self.list.row(previous)
         return (cur - 1) % n if cur >= 0 else 0
 
     # -- modes --------------------------------------------------------------------------
@@ -258,6 +327,10 @@ class PlaylistPanel(QWidget):
         self.sync_mode_buttons()
 
     def sync_mode_buttons(self):
+        if self._shuffle != self.settings["shuffle"]:
+            self._shuffle = self.settings["shuffle"]
+            self._history.clear()
+            self._seen = {self._current_item.data(ROLE_ID)} if self._current_item is not None else set()
         rep = self.settings["repeat"]
         self.btn_repeat.setChecked(rep != "off")
         self.btn_repeat.setToolTip({"off": "Repeat: off", "all": "Repeat: playlist",
@@ -273,6 +346,8 @@ class PlaylistPanel(QWidget):
         m = QMenu(self)
         if it:
             m.addAction("Play", lambda: self.play_requested.emit(self.list.row(it)))
+            if not self._shuffle:
+                m.addAction("Play Next", self.play_next)
             m.addAction("Remove", self.remove_selected)
             path = it.data(ROLE_PATH)
             if not is_url(path):

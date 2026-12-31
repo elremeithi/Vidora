@@ -1,0 +1,46 @@
+name: Publish Linux release
+
+on:
+  push:
+    branches: [main]
+    paths: [vidora/__init__.py]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Test playlist and single-window controls
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -r requirements.txt
+          .venv/bin/python -m unittest discover -s tests -v
+      - name: Build and check Linux packages
+        run: |
+          .venv/bin/python tools/build_release.py
+          .venv/bin/python tools/build_arch.py
+          .venv/bin/python tools/build_deb.py
+          cd dist
+          sha256sum -c *.sha256
+          dpkg-deb --info *.deb
+          tar -tf *.pkg.tar.xz
+          tar -tf *-linux.tar.gz
+      - name: Publish versioned GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(python3 -c 'from vidora import __version__; print(__version__)')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh release create "v$version" dist/* --target "$GITHUB_SHA" \
+            --title "Vidora $version for Linux" --generate-notes \
+            --notes-file RELEASE_NOTES.md
