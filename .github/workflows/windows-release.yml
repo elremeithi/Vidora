@@ -57,6 +57,17 @@ jobs:
             throw 'Unexpected Windows dependency archive'
           }
           py -3.12 -c "import zipfile,pathlib; p=pathlib.Path('build/libmpv'); p.mkdir(parents=True); (p/'libmpv-2.dll').write_bytes(zipfile.ZipFile('$old').read('Vidora/libmpv-2.dll'))"
+      - name: Bundle the x64 Vulkan loader required by libmpv
+        if: env.EXISTS != 'yes'
+        run: |
+          $runtime = 'VulkanRT-X64-1.4.370.0-Components'
+          Invoke-WebRequest -Uri 'https://sdk.lunarg.com/sdk/download/1.4.370.0/windows/VulkanRT-X64-1.4.370.0-Components.zip' -OutFile runtime.zip
+          if ((Get-FileHash runtime.zip).Hash -ne 'c6da9e9a9cd77302e93fa4d1c5e1bbe7587abad80108d5dbebebe0d9ee9dd82f') {
+            throw 'Unexpected Vulkan runtime archive'
+          }
+          Expand-Archive runtime.zip -DestinationPath build
+          Copy-Item "build/$runtime/x64/vulkan-1.dll","build/$runtime/VulkanRT-License.txt" -Destination build/libmpv
+          py -3.12 -c "import ctypes,pathlib; print(ctypes.CDLL(str(pathlib.Path('build/libmpv/libmpv-2.dll').resolve())).mpv_client_api_version())"
       - name: Build portable ZIP and test the extracted executable
         if: env.EXISTS != 'yes'
         run: |

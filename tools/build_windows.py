@@ -103,6 +103,10 @@ def main():
     PUBLISH.mkdir(exist_ok=True)
     shutil.copytree(BUILD / "dist" / APP, out)
     shutil.copy(libmpv, out / "libmpv-2.dll")  # next to Vidora.exe, where app.py looks first
+    # Windows libmpv may link Vulkan even when rendering through OpenGL.
+    if (libmpv.parent / "vulkan-1.dll").is_file():
+        for name in ("vulkan-1.dll", "VulkanRT-License.txt"):
+            shutil.copy(libmpv.parent / name, out / name)
     shutil.copy(ROOT / "README.md", out / "README.md")
     z = PUBLISH / f"{APP}-{ver}-windows-x64.zip"
     with zipfile.ZipFile(z, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
