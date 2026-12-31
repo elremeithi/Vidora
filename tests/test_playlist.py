@@ -1,10 +1,11 @@
 """Run with QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests."""
 
+import sys
 import unittest
 import uuid
 from unittest.mock import Mock, patch
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QProcess, Qt
 from PySide6.QtNetwork import QLocalServer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
@@ -112,10 +113,23 @@ class HandoffTests(unittest.TestCase):
             self.addCleanup(server.close)
             for enqueue in (False, True):
                 targets = ["/tmp/episode ١.mp4"]
-                self.assertTrue(app._send_to_running(targets, enqueue))
-                for _ in range(50):
+                # Windows named pipes need the receiving event loop to keep running
+                # while the other process writes and disconnects.
+                client = QProcess()
+                client.start(sys.executable, ["-c", """
+import sys
+from PySide6.QtCore import QCoreApplication
+from vidora import app
+qt = QCoreApplication([])
+app._server_name = lambda: sys.argv[1]
+sys.exit(0 if app._send_to_running(sys.argv[3:], sys.argv[2] == "True") else 1)
+""", app._server_name(), str(enqueue), *targets])
+                self.assertTrue(client.waitForStarted())
+                for _ in range(1000):
                     QTest.qWait(10)
-                    if window.receive_args.called:
+                    if window.receive_args.called and client.state() == QProcess.NotRunning:
                         break
+                self.assertEqual(client.state(), QProcess.NotRunning)
+                self.assertEqual(client.exitCode(), 0, bytes(client.readAllStandardError()))
                 window.receive_args.assert_called_once_with(targets, enqueue=enqueue)
                 window.receive_args.reset_mock()

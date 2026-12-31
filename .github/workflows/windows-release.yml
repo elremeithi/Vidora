@@ -3,7 +3,7 @@ name: Publish Windows x64
 on:
   push:
     branches: [main]
-    paths: [.github/workflows/windows-release.yml]
+    paths: [.github/workflows/windows-release.yml, tests/test_playlist.py]
   workflow_dispatch:
   workflow_run:
     workflows: [Publish Linux release]
