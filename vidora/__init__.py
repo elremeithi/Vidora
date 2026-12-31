@@ -2,4 +2,5 @@
 
 APP_NAME = "Vidora"
 APP_ID = "vidora"
+# Changing this version on main triggers the Linux release workflow.
 __version__ = "0.2.0"
