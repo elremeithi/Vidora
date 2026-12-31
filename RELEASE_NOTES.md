@@ -4,4 +4,4 @@ Search the playlist with **Ctrl+F**, press **Enter** to play the first match, or
 - **Arch and CachyOS** — download the `.pkg.tar.xz` or build with the PKGBUILD and Linux source archive.
 - **Other Linux distributions** — extract the Linux archive and run `./install.sh`.
 
-The [previous Windows build](https://github.com/elremeithi/Vidora/releases/tag/v0.1.0) remains available.
+- **Windows 10/11 x64** — extract the entire Windows ZIP and run `Vidora.exe` inside the Vidora folder.

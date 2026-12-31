@@ -1,0 +1,91 @@
+name: Publish Windows x64
+
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/windows-release.yml]
+  workflow_dispatch:
+  workflow_run:
+    workflows: [Publish Linux release]
+    branches: [main]
+    types: [completed]
+
+permissions:
+  contents: write
+
+concurrency: windows-release
+
+jobs:
+  windows:
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check release and application sources
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = py -3.12 -c "from vidora import __version__; print(__version__)"
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid version' }
+          $tag = "v$version"
+          git diff --exit-code $tag HEAD -- vidora requirements.txt tools/vidora_entry.py
+          if ($LASTEXITCODE) { throw 'Application differs from release tag' }
+          $release = gh release view $tag --json assets,isDraft | ConvertFrom-Json
+          if (!$release -or $release.isDraft) { throw 'Published release required' }
+          $zip = "Vidora-$version-windows-x64.zip"
+          "TAG=$tag" >> $env:GITHUB_ENV
+          "ZIP=$zip" >> $env:GITHUB_ENV
+          if ($release.assets.name -contains $zip) { "EXISTS=yes" >> $env:GITHUB_ENV }
+      - name: Test Windows controls and local sockets
+        if: env.EXISTS != 'yes'
+        run: |
+          py -3.12 -m pip install -r requirements.txt pyinstaller pillow
+          if ($LASTEXITCODE) { throw 'Dependency installation failed' }
+          py -3.12 -m unittest discover -s tests -v
+      - name: Extract verified x64 libmpv from the previous Windows distribution
+        if: env.EXISTS != 'yes'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $old = 'Vidora-0.1.0-windows-x64.zip'
+          gh release download v0.1.0 --pattern $old
+          if ((Get-FileHash $old).Hash -ne 'fd450fa529830966d0130de318b7cd3721fee9e49a9dda2603442e1f2cbbfbaa') {
+            throw 'Unexpected Windows dependency archive'
+          }
+          py -3.12 -c "import zipfile,pathlib; p=pathlib.Path('build/libmpv'); p.mkdir(parents=True); (p/'libmpv-2.dll').write_bytes(zipfile.ZipFile('$old').read('Vidora/libmpv-2.dll'))"
+      - name: Build portable ZIP and test the extracted executable
+        if: env.EXISTS != 'yes'
+        run: |
+          py -3.12 tools/build_windows.py
+          if ($LASTEXITCODE) { throw 'Windows build failed' }
+          $archive = "publish/$env:ZIP"
+          Expand-Archive -LiteralPath $archive -DestinationPath smoke
+          $exe = Get-Item smoke/Vidora/Vidora.exe
+          if ($exe.VersionInfo.ProductVersion -ne $env:TAG.Substring(1)) { throw 'Wrong executable version' }
+          $player = Start-Process $exe.FullName -ArgumentList '--new-window' -PassThru
+          try {
+            for ($i = 0; $i -lt 60; $i++) {
+              Start-Sleep -Milliseconds 500
+              $player.Refresh()
+              if ($player.HasExited) { throw 'Player exited at startup' }
+              if ($player.MainWindowTitle -eq 'Vidora' -and $player.Modules.ModuleName -contains 'libmpv-2.dll') { break }
+            }
+            if ($i -eq 60) { throw "Player failed to open: $($player.MainWindowTitle)" }
+            Write-Host 'Vidora opened with libmpv loaded'
+          } finally {
+            if (!$player.HasExited) { $player.Kill() }
+          }
+          $digest = (Get-FileHash $archive).Hash.ToLowerInvariant()
+          "$digest  $env:ZIP" | Set-Content "$archive.sha256" -Encoding ascii
+      - name: Add Windows download to GitHub release
+        if: env.EXISTS != 'yes'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload $env:TAG "publish/$env:ZIP" "publish/$env:ZIP.sha256"
+          if ($LASTEXITCODE) { throw 'Upload failed' }
+          gh release edit $env:TAG --title "Vidora $($env:TAG.Substring(1)) for Linux and Windows" --notes-file RELEASE_NOTES.md

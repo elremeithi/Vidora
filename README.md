@@ -36,7 +36,7 @@ Applications → File Associations*, or right-click a video → *Open With* → 
 
 ### Windows 10/11 (64-bit)
 
-Unzip **`Vidora-0.1.0-windows-x64.zip`** anywhere (for example `C:\Program Files\Vidora` or your
+Unzip **`Vidora-0.2.0-windows-x64.zip`** anywhere (for example `C:\Program Files\Vidora` or your
 user folder) and run `Vidora.exe`. Nothing else is needed: libmpv, Qt and Python are inside the folder.
 To get Vidora under *Open with* and in *Settings → Default apps*, open Preferences → General →
 **Add Vidora to 'Open with' and Default apps**. This writes per-user entries only, and the same button
